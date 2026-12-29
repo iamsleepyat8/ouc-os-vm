@@ -296,30 +296,28 @@ uvmfree(pagetable_t pagetable, uint64 sz)
 int
 uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
 {
-  pte_t *pte;
-  uint64 pa, i;
-  uint flags;
-  char *mem;
+  for(uint64 i = 0; i < sz; i += PGSIZE){
+    pte_t *pte = walk(old, i, 0);
+    if(pte == 0 || (*pte & PTE_V) == 0)
+      continue;
 
-  for(i = 0; i < sz; i += PGSIZE){
-    if((pte = walk(old, i, 0)) == 0)
-      continue;   // page table entry hasn't been allocated
-    if((*pte & PTE_V) == 0)
-      continue;   // physical page hasn't been allocated
-    pa = PTE2PA(*pte);
-    flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
+    uint64 pa = PTE2PA(*pte);
+    int flags = PTE_FLAGS(*pte);
+    if(flags & PTE_W){
+      flags = (flags & ~PTE_W) | PTE_COW;
+      *pte = PA2PTE(pa) | flags | PTE_V;
+    }
+    pgrefinc((void*)pa);
+    if(mappages(new, i, PGSIZE, pa, flags) != 0){
+      kfree((void*)pa);
       goto err;
     }
   }
+  sfence_vma();
   return 0;
-
- err:
-  uvmunmap(new, 0, i / PGSIZE, 1);
+err:
+  uvmunmap(new, 0, sz, 1);
+  sfence_vma();
   return -1;
 }
 
@@ -342,28 +340,30 @@ uvmclear(pagetable_t pagetable, uint64 va)
 int
 copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 {
-  uint64 n, va0, pa0;
-  pte_t *pte;
-
   while(len > 0){
-    va0 = PGROUNDDOWN(dstva);
-    if(va0 >= MAXVA)
+    uint64 va0 = PGROUNDDOWN(dstva);
+    if(va0 >= MAXVA || va0 >= USYSCALL)
       return -1;
-  
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0 && (pa0 = vmfault(pagetable, dstva, 0)) == 0)
+    pte_t *pte = walk(pagetable, va0, 0);
+    if(pte == 0 || (*pte & PTE_V) == 0){
+      if(vmfault(pagetable, dstva, 0) == 0)
+        return -1;
+      pte = walk(pagetable, va0, 0);
+    }
+    if(pte == 0 || (*pte & PTE_V) == 0)
       return -1;
-
-    pte = walk(pagetable, va0, 0);
-    // forbid copyout over read-only user text pages.
-    if((*pte & PTE_W) == 0)
+    if(*pte & PTE_COW){
+      if(cowfault(pagetable, dstva) == 0)
+        return -1;
+      pte = walk(pagetable, va0, 0);
+    }
+    if(pte == 0 || (*pte & PTE_W) == 0)
       return -1;
-      
-    n = PGSIZE - (dstva - va0);
+    uint64 pa0 = PTE2PA(*pte);
+    uint64 n = PGSIZE - (dstva - va0);
     if(n > len)
       n = len;
     memmove((void *)(pa0 + (dstva - va0)), src, n);
-
     len -= n;
     src += n;
     dstva = va0 + PGSIZE;
@@ -449,22 +449,46 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 // returns 0 if va is invalid or already mapped, or if
 // out of physical memory, and physical address if successful.
 uint64
+cowfault(pagetable_t pagetable, uint64 va)
+{
+  if(va >= MAXVA)
+    return 0;
+  pte_t *pte = walk(pagetable, PGROUNDDOWN(va), 0);
+  if(pte == 0 || (*pte & (PTE_V | PTE_COW)) != (PTE_V | PTE_COW))
+    return 0;
+  uint64 oldpa = PTE2PA(*pte);
+  if(pgrefcount((void*)oldpa) == 1){
+    *pte = (*pte & ~PTE_COW) | PTE_W;
+    sfence_vma();
+    return oldpa;
+  }
+  char *newpage = kalloc();
+  if(newpage == 0)
+    return 0;
+  memmove(newpage, (char*)oldpa, PGSIZE);
+  uint64 flags = (PTE_FLAGS(*pte) & ~PTE_COW) | PTE_W;
+  *pte = PA2PTE(newpage) | flags | PTE_V;
+  sfence_vma();
+  kfree((void*)oldpa);
+  return (uint64)newpage;
+}
+
+uint64
 vmfault(pagetable_t pagetable, uint64 va, int read)
 {
   struct proc *p = myproc();
   if(p == 0 || pagetable != p->pagetable || va >= p->sz || va >= USYSCALL)
     return 0;
-
   va = PGROUNDDOWN(va);
-  if(ismapped(pagetable, va))
+  pte_t *pte = walk(pagetable, va, 0);
+  if(pte != 0 && (*pte & PTE_V)){
+    if(!read && (*pte & PTE_COW))
+      return cowfault(pagetable, va);
     return 0;
-
-  // Both read and write faults populate a read/write heap page.
-  (void)read;
+  }
   char *page = kalloc();
   if(page == 0)
     return 0;
-
   memset(page, 0, PGSIZE);
   if(mappages(pagetable, va, PGSIZE, (uint64)page,
               PTE_R | PTE_W | PTE_U) < 0){
