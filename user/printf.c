@@ -15,14 +15,14 @@ putc(int fd, char c)
 static void
 printint(int fd, long long xx, int base, int sgn)
 {
-  char buf[20];
+  char buf[21];
   int i, neg;
-  uint x;
+  uint64 x;
 
   neg = 0;
   if(sgn && xx < 0){
     neg = 1;
-    x = -xx;
+    x = 0 - (uint64)xx;
   } else {
     x = xx;
   }

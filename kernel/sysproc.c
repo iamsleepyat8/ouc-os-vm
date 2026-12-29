@@ -120,10 +120,25 @@ sys_vmprint(void)
   return 0;
 }
 
-// TODO: print pte\pa pages\offset\PA for the given virtual address.
 uint64
 sys_vmlookup(void)
 {
-    //struct proc *p = myproc(); 
+  uint64 va;
+  argaddr(0, &va);
+
+  pte_t *pte = va < MAXVA ? walk(myproc()->pagetable, va, 0) : 0;
+  if(pte == 0 || (*pte & PTE_V) == 0 ||
+     (*pte & (PTE_R | PTE_W | PTE_X)) == 0){
+    printf("VA 0x%lx: not mapped\n", va);
     return 0;
+  }
+
+  uint64 page = PTE2PA(*pte);
+  uint64 offset = va & (PGSIZE - 1);
+  printf("VA      : 0x%lx\n", va);
+  printf("PTE     : 0x%lx\n", *pte);
+  printf("PA page : 0x%lx\n", page);
+  printf("offset  : 0x%lx\n", offset);
+  printf("PA      : 0x%lx\n", page + offset);
+  return 0;
 }

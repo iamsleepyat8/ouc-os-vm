@@ -5,6 +5,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "usyscall.h"
 
 struct cpu cpus[NCPU];
 
@@ -132,8 +133,13 @@ found:
     return 0;
   }
 
-  // TODO: allocate a user syscall page
-
+  if((p->usyscall = (struct usyscall *)kalloc()) == 0){
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+  memset(p->usyscall, 0, PGSIZE);
+  p->usyscall->pid = p->pid;
 
   // An empty user page table.
   p->pagetable = proc_pagetable(p);
@@ -149,6 +155,7 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
+  printf("USYSCALL VA : 0x%lx\n", USYSCALL);
   return p;
 }
 
@@ -158,13 +165,15 @@ found:
 static void
 freeproc(struct proc *p)
 {
-  // TODO: free the user syscall page
-  if(p->trapframe)
-    kfree((void*)p->trapframe);
-  p->trapframe = 0;
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
+  if(p->usyscall)
+    kfree(p->usyscall);
+  p->usyscall = 0;
+  if(p->trapframe)
+    kfree(p->trapframe);
+  p->trapframe = 0;
   p->sz = 0;
   p->pid = 0;
   p->parent = 0;
@@ -206,7 +215,13 @@ proc_pagetable(struct proc *p)
     return 0;
   }
 
-  // TODO: map the user syscall page
+  if(mappages(pagetable, USYSCALL, PGSIZE, (uint64)p->usyscall,
+              PTE_R | PTE_U) < 0){
+    uvmunmap(pagetable, TRAPFRAME, 1, 0);
+    uvmunmap(pagetable, TRAMPOLINE, 1, 0);
+    uvmfree(pagetable, 0);
+    return 0;
+  }
 
   return pagetable;
 }
@@ -216,7 +231,7 @@ proc_pagetable(struct proc *p)
 void
 proc_freepagetable(pagetable_t pagetable, uint64 sz)
 {
-  //TODO: unmap the user syscall page
+  uvmunmap(pagetable, USYSCALL, 1, 0);
   uvmunmap(pagetable, TRAMPOLINE, 1, 0);
   uvmunmap(pagetable, TRAPFRAME, 1, 0);
   uvmfree(pagetable, sz);

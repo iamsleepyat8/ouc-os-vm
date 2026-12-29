@@ -163,7 +163,6 @@ sbrklazy(int n) {
 int
 ugetpid(void)
 {
-  //TODO:return the pid of the current process using the USYSCALL page
-  
-  return 0;
+  const struct usyscall *page = (const struct usyscall *)USYSCALL;
+  return page->pid;
 }
