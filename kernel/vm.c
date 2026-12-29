@@ -351,11 +351,8 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
       return -1;
   
     pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0) {
-      if((pa0 = vmfault(pagetable, va0, 0)) == 0) {
-        return -1;
-      }
-    }
+    if(pa0 == 0 && (pa0 = vmfault(pagetable, dstva, 0)) == 0)
+      return -1;
 
     pte = walk(pagetable, va0, 0);
     // forbid copyout over read-only user text pages.
@@ -383,13 +380,13 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
   uint64 n, va0, pa0;
 
   while(len > 0){
+    // The special pages above the heap are not syscall buffers.
+    if(srcva >= USYSCALL)
+      return -1;
     va0 = PGROUNDDOWN(srcva);
     pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0) {
-      if((pa0 = vmfault(pagetable, va0, 0)) == 0) {
-        return -1;
-      }
-    }
+    if(pa0 == 0 && (pa0 = vmfault(pagetable, srcva, 1)) == 0)
+      return -1;
     n = PGSIZE - (srcva - va0);
     if(n > len)
       n = len;
@@ -413,9 +410,11 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
   int got_null = 0;
 
   while(got_null == 0 && max > 0){
+    if(srcva >= USYSCALL)
+      return -1;
     va0 = PGROUNDDOWN(srcva);
     pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
+    if(pa0 == 0 && (pa0 = vmfault(pagetable, srcva, 1)) == 0)
       return -1;
     n = PGSIZE - (srcva - va0);
     if(n > max)
@@ -452,8 +451,27 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 uint64
 vmfault(pagetable_t pagetable, uint64 va, int read)
 {
-  // TODO(C2): implement lazy allocation on page fault.
-  return 0;
+  struct proc *p = myproc();
+  if(p == 0 || pagetable != p->pagetable || va >= p->sz || va >= USYSCALL)
+    return 0;
+
+  va = PGROUNDDOWN(va);
+  if(ismapped(pagetable, va))
+    return 0;
+
+  // Both read and write faults populate a read/write heap page.
+  (void)read;
+  char *page = kalloc();
+  if(page == 0)
+    return 0;
+
+  memset(page, 0, PGSIZE);
+  if(mappages(pagetable, va, PGSIZE, (uint64)page,
+              PTE_R | PTE_W | PTE_U) < 0){
+    kfree(page);
+    return 0;
+  }
+  return (uint64)page;
 }
 
 int
@@ -470,27 +488,22 @@ ismapped(pagetable_t pagetable, uint64 va)
 }
 
 static void
-vmprint_walk(pagetable_t pagetable,int level)
+vmprint_walk(pagetable_t pagetable, int level, uint64 prefix)
 {
-  for(int i = 0; i < 512; i++){
+  static const char *indent[] = {"..", ".. ..", ".. .. .."};
+
+  for(int i = 0; i <= PXMASK; i++){
     pte_t pte = pagetable[i];
-    
-    // Skip invalid page table entries.
     if((pte & PTE_V) == 0)
       continue;
-    printf("..");
-    for(int j = 0; j < level; j++)
-      printf(" ..");
 
-    printf("%d: Pte 0x%lx PA 0x%lx\n",
-       i, pte, PTE2PA(pte));
+    uint64 va = prefix | ((uint64)i << PXSHIFT(level));
+    uint64 pa = PTE2PA(pte);
+    printf("%s%d: Pte 0x%lx PA 0x%lx VA 0x%lx\n",
+           indent[2 - level], i, pte, pa, va);
 
-    // R/W/X all zero means this PTE points
-    // to a lower-level page table.
-    if((pte & (PTE_R | PTE_W | PTE_X)) == 0){
-      uint64 child = PTE2PA(pte);
-      vmprint_walk((pagetable_t)child, level + 1);
-    }
+    if(level > 0 && (pte & (PTE_R | PTE_W | PTE_X)) == 0)
+      vmprint_walk((pagetable_t)pa, level - 1, va);
   }
 }
 
@@ -498,6 +511,6 @@ void
 vmprint(pagetable_t pagetable)
 {
   printf("===OUC===c1: Print Page table ===\n");
-  printf("\nPrinting the Page table %p\n", pagetable);
-  vmprint_walk(pagetable, 0);
+  printf("Printing the Page table %p\n", pagetable);
+  vmprint_walk(pagetable, 2, 0);
 }

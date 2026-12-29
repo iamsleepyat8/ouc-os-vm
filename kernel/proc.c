@@ -5,6 +5,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "usyscall.h"
 
 struct cpu cpus[NCPU];
 
@@ -132,12 +133,12 @@ found:
     return 0;
   }
 
-  p->usyscall = (struct usyscall *)kalloc();
-  if(p->usyscall == 0){
-      freeproc(p);
-      release(&p->lock);
-      return 0;
-  } 
+  if((p->usyscall = (struct usyscall *)kalloc()) == 0){
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+  memset(p->usyscall, 0, PGSIZE);
   p->usyscall->pid = p->pid;
 
   // An empty user page table.
@@ -154,6 +155,7 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
+  printf("USYSCALL VA : 0x%lx\n", USYSCALL);
   return p;
 }
 
@@ -163,16 +165,15 @@ found:
 static void
 freeproc(struct proc *p)
 {
-  // : free the user syscall page
-  if(p->usyscall)
-    kfree((void*)p->usyscall);
-  p->usyscall = 0;
-  if(p->trapframe)
-    kfree((void*)p->trapframe);
-  p->trapframe = 0;
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
+  if(p->usyscall)
+    kfree(p->usyscall);
+  p->usyscall = 0;
+  if(p->trapframe)
+    kfree(p->trapframe);
+  p->trapframe = 0;
   p->sz = 0;
   p->pid = 0;
   p->parent = 0;

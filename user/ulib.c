@@ -163,6 +163,6 @@ sbrklazy(int n) {
 int
 ugetpid(void)
 {
-  struct usyscall *usyscall = (struct usyscall *)USYSCALL;
-  return usyscall->pid;
+  const struct usyscall *page = (const struct usyscall *)USYSCALL;
+  return page->pid;
 }

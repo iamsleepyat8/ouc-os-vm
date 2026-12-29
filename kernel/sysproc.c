@@ -46,6 +46,8 @@ sys_sbrk(void)
   argint(0, &n);
   argint(1, &t);
   addr = myproc()->sz;
+  if(n > 0 && (addr >= USYSCALL || (uint64)n > USYSCALL - addr))
+    return -1;
 
   if(t == SBRK_EAGER || n < 0) {
     if(growproc(n) < 0) {
@@ -123,30 +125,22 @@ sys_vmprint(void)
 uint64
 sys_vmlookup(void)
 {
-    uint64 va;
+  uint64 va;
+  argaddr(0, &va);
 
-    argaddr(0, &va);
-
-    struct proc *p = myproc();
-    pagetable_t pagetable = p->pagetable;
-
-    pte_t *pte = walk(pagetable, va, 0);
-
-    if(pte == 0 || (*pte & PTE_V) == 0){
-        printf("VA 0x%lx: not mapped\n", va);
-        return 0;
-    }
-
-    uint64 pa_page = PTE2PA(*pte);
-    uint64 pa = walkaddr(pagetable, va);
-    uint64 offset = va & (PGSIZE - 1);
-    uint64 full_pa = pa + offset;
-
-    printf("VA     : 0x%lx\n", va);
-    printf("PTE          : 0x%lx\n", *pte);
-    printf("PA page      : 0x%lx\n", pa_page);
-    printf("offset       : 0x%lx\n", offset);
-    printf("PA           : 0x%lx\n", full_pa);
-
+  pte_t *pte = va < MAXVA ? walk(myproc()->pagetable, va, 0) : 0;
+  if(pte == 0 || (*pte & PTE_V) == 0 ||
+     (*pte & (PTE_R | PTE_W | PTE_X)) == 0){
+    printf("VA 0x%lx: not mapped\n", va);
     return 0;
+  }
+
+  uint64 page = PTE2PA(*pte);
+  uint64 offset = va & (PGSIZE - 1);
+  printf("VA      : 0x%lx\n", va);
+  printf("PTE     : 0x%lx\n", *pte);
+  printf("PA page : 0x%lx\n", page);
+  printf("offset  : 0x%lx\n", offset);
+  printf("PA      : 0x%lx\n", page + offset);
+  return 0;
 }
